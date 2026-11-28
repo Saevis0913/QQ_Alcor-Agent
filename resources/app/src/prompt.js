@@ -445,12 +445,12 @@ export function resolveContextTier({ triggerEntries = [], selfNickname = '', bot
  * 组装"已读信息"文本：消息 JSON 的最近一段（带时间与已读语义）。
  * 读取条数统一为 store.historyCount（各档相同，见 config.js）。
  */
-export function buildPastState(store, chatKey, { excludeIds = [], limit = null, hasRecall } = {}) {
+export function buildPastState(store, chatKey, { excludeIds = [], limit = null, hasRecall, readBeforeId } = {}) {
   const cfg = getConfig().store;
   const maxLimit = limit === null ? Math.max(1, Number(cfg.historyCount) || Number(cfg.allCount) || 80) : Math.max(0, Number(limit) || 0);
   const exclude = new Set(excludeIds);
   if (maxLimit <= 0) return { text: '', count: 0, messages: [] };
-  let messages = store.recent(chatKey, { limit: maxLimit + exclude.size }).filter((m) => !exclude.has(m.id));
+  let messages = store.recent(chatKey, { limit: maxLimit + exclude.size, readBeforeId }).filter((m) => !exclude.has(m.id));
   // 撤回的消息不再发给大模型（用户撤回了就不该再被看到）
   messages = messages.filter((m) => !m.recalled);
   // 拍一拍事件不进【已读信息】：它是即时召唤信号（已在触发批里出现过了），
@@ -651,12 +651,13 @@ export function buildUserPrompt(ctx) {
   const contextLimit = ctx.contextLimit === null || ctx.contextLimit === undefined
     ? null                                   // 没给 = 按默认（全读档的上限）
     : Math.max(0, Number(ctx.contextLimit) || 0);
-  const past = buildPastState(ctx.store, ctx.chatKey, { excludeIds, limit: contextLimit, hasRecall: ctx.hasRecall });
+  const pastOptions = { excludeIds, hasRecall:ctx.hasRecall, readBeforeId:ctx.readBeforeId };
+  const past = buildPastState(ctx.store, ctx.chatKey, { ...pastOptions, limit:contextLimit });
   // 锚定轮需要"截尾前的全部已读"来补齐锚点条目（2026-09-26 修：锚定轮不受
   // historyCount 截尾 —— 先按滑窗取一遍是为了 reset 轮的窗口口径，锚定成立时
   // 再从全量池里把锚点条目找回来）。全量池 = 排除触发批后的最近 500 条已读
   // （500 是 drain 路径的上界，远大于任何合理的锚点+追加规模）。
-  const pastPool = buildPastState(ctx.store, ctx.chatKey, { excludeIds, limit: 500, hasRecall: ctx.hasRecall });
+  const pastPool = buildPastState(ctx.store, ctx.chatKey, { ...pastOptions, limit:500 });
 
   // ── 提示词锚点（前缀缓存深化）──
   // 连续触发时把上一轮的【记忆】+【已读信息】前缀原样复用，新内容追加其后。

@@ -234,8 +234,9 @@ export class Orchestrator {
     }
     // 运行中 / 倒计时中：消息保持未读（不判定、不重置），由会话结束的
     // drain 路径补判定（见 wake 末尾的 drain 注释）。
+    const waitingReason = subscription?.mode === 'chat' ? '等待模型判断本条消息。' : '等待合并连续消息后回复。';
     if (this.runningChats.has(chatKey)) return { status: 'queued', reason: '等待当前处理结束后检查这条消息。' };
-    if (this.pendingWake.has(chatKey)) return { status: 'waiting', reason: '等待合并连续消息后回复。', sessionId: this.pendingSessions.get(chatKey) || null };
+    if (this.pendingWake.has(chatKey)) return { status: 'waiting', reason: waitingReason, sessionId: this.pendingSessions.get(chatKey) || null };
 
     const cfg = getConfig();
     // 前置条件（与 wake 的闸门同口径，在这里提前拦截可以少建一次定时器）：
@@ -277,9 +278,9 @@ export class Orchestrator {
       }
     }
 
-    // 在倒计时结束时依照触发该批的消息确认回复条件。
-    this.scheduleWake(chatKey, null, { verifiedEntry: triggerEntry });
-    return { status: 'waiting', reason: '等待合并连续消息后回复。', sessionId: this.pendingSessions.get(chatKey) || null };
+    // 订阅聊天逐条判断，直接排程。其他对话使用原来的聚批窗口。
+    this.scheduleWake(chatKey, subscription?.mode === 'chat' ? 0 : null, { verifiedEntry: triggerEntry });
+    return { status: 'waiting', reason: waitingReason, sessionId: this.pendingSessions.get(chatKey) || null };
   }
 
   /**
@@ -480,6 +481,10 @@ export class Orchestrator {
     // 已读（不丢消息，解除后还能作为历史上下文），直接返回，不创建会话。
     if (String(chatKey).startsWith('group:')) {
       const muted = await this.#checkSelfMuted(chatKey);
+      if (this.runningChats.has(chatKey) || this.aborted || (this.paused && !proactive)) {
+        if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted');
+        return;
+      }
       if (muted) {
         const marked = this.store.markAllRead(chatKey);
         if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted', '机器人被禁言');
@@ -766,12 +771,15 @@ export class Orchestrator {
         // 用户手动中止（「中止」按钮）打断在途请求时，错误从 #runAgent 一路上抛
         // 到这里 —— 不能记成 error：那会让 UI 亮出"重试"按钮（中止不该重试），
         // 也会让会话账面状态与实际发生的事对不上。按 aborted 收尾（2026-09-19 修）。
-        if (this.sessionAbortMarks.has(session.id)) {
+        const subscriptionStopped = subscription && lastError?.name === 'AbortError';
+        if (this.sessionAbortMarks.has(session.id) || subscriptionStopped) {
           this.sessionAbortMarks.delete(session.id);
           this.sessionAbortControllers.delete(session.id);
           session.error = null;
+          if (subscriptionStopped) session.finishReason = lastError.message;
           this.sessions.finish(session.id, 'aborted');
-          this.emit('session-end', { sessionId: session.id, chatKey, status: 'aborted', sent: session.sent.length, usage: session.usage });
+          this.emit('session-end', { sessionId: session.id, chatKey, status: 'aborted',
+            finishReason:session.finishReason, sent: session.sent.length, usage: session.usage });
           console.log(`[orchestrator] 会话 ${session.id} 已中止（错误上抛路径收尾）`);
         } else {
           session.error = String(lastError?.message ?? lastError);
@@ -818,7 +826,8 @@ export class Orchestrator {
     if (!this.aborted && !this.paused) {
       const unread = this.store.unreadCount(chatKey);
       if (unread > 0) {
-        const drainDelay = Math.max(200, Number(getConfig().drainDelayMs) || 1200);
+        const drainDelay = this.#subscription(chatKey)?.mode === 'chat'
+          ? 0 : Math.max(200, Number(getConfig().drainDelayMs) || 1200);
         this.scheduleWake(chatKey, drainDelay);
       }
     }

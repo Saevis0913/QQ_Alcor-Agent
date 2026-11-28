@@ -33,13 +33,23 @@ function negotiation(record,isGroup,recipient,uid){
  return j(s(1,isGroup?0x126e:0x126d),s(2,100),b(4,j(b(1,head),b(2,upload))));
 }
 export async function prepareRecord(backend,input,{isGroup,recipient,expectedAccount,fetchImpl=fetch}={}){
+ // 宿主对语音上传的协商实现同样不稳：一旦某次协商把管道打断，后续重试只会继续折腾 QQ。
+ // 记住这个结论，之后直接给出可解释的失败码，而不是一串裸 EPIPE。
+ if(backend.recordUnsupported===true)fail('NATIVE_RECORD_UNSUPPORTED',503);
  const record=inspectRecord(input),account=String(backend.account),generation=backend.receiveGeneration;
  const check=()=>{if(account!==backend.account||account!==String(expectedAccount)||generation!==backend.receiveGeneration||!backend.controller.snapshot().connected)fail('RECORD_CONNECTION_CHANGED',409);};check();
  if(!Number.isInteger(recipient)||recipient<1||recipient>0xffffffff)fail('RECORD_TARGET_INVALID');
  const contacts=await(isGroup?backend.directory.groups():backend.directory.friends());check();
  const target=contacts.find(row=>(isGroup?row.group_id:row.user_id)===recipient);
  if(!target||(!isGroup&&!/^u_[\w-]{4,80}$/.test(target.uid||'')))fail('RECORD_TARGET_UNRESOLVED',404);
- const reply=await backend.controller.request(isGroup?'groupRecordUpload':'recordUpload',{payload:negotiation(record,isGroup,recipient,target.uid),expectedAccount:account,nativeTimeoutMs:8000,timeoutMs:10000});check();
+ let reply;
+ try{reply=await backend.controller.request(isGroup?'groupRecordUpload':'recordUpload',{payload:negotiation(record,isGroup,recipient,target.uid),expectedAccount:account,nativeTimeoutMs:8000,timeoutMs:10000});}
+ catch(error){
+  const text=String(error?.message||error);
+  if(/EPIPE|ECONNRESET|ECONNABORTED|socket/i.test(text)){backend.recordUnsupported=true;fail('NATIVE_RECORD_UNSUPPORTED',503);}
+  throw error;
+ }
+ check();
  if(reply.status!==0||reply.received!==true||reply.nativeStatus!==0)fail('RECORD_NEGOTIATION_UNCONFIRMED',502);
  let key,info;try{
   const envelope=fields(reply.payload);if(number(envelope,1)!==(isGroup?0x126e:0x126d)||number(envelope,2)!==100||number(envelope,3))throw Error();

@@ -47,9 +47,18 @@ export function qqInstallRoots(processRows = []) {
   return [...roots];
 }
 
-function pickCandidate(processRows) {
+// QQ 会同时挂好几个加载 wrapper.node 的进程（工具进程/渲染进程），但只有带主窗口的那个
+// 才创建了消息服务对象。过去按「启动最晚」挑，正好选中没有服务对象的子进程，
+// 连接直接报 IDENTITY_SERVICE_NULL。主窗口优先，其次才是启动时间。
+function candidateOrder(a, b) {
+  const windowed = Number(!!b.mainWindow) - Number(!!a.mainWindow);
+  if (windowed) return windowed;
+  return String(b.startedAt || '').localeCompare(String(a.startedAt || ''));
+}
+
+export function pickCandidate(processRows) {
   const clean = processRows.filter((row) => row?.supported && !row.alcorHostLoaded && !(row.foreignModules?.length));
-  return clean.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')))[0] || null;
+  return clean.sort(candidateOrder)[0] || null;
 }
 
 // 未登记的构建：只要确实是 QQ.exe、没有外来模块、宿主没在里面，就允许用户在知情后试一次。
@@ -58,7 +67,7 @@ export function pickRelaxedCandidate(processRows) {
   const clean = processRows.filter((row) => row && !row.supported
     && (row.reason === 'UNSUPPORTED_BUILD' || row.reason === 'FAMILY_UNVERIFIED')
     && !row.alcorHostLoaded && !(row.foreignModules?.length));
-  return clean.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')))[0] || null;
+  return clean.sort(candidateOrder)[0] || null;
 }
 
 // 注入阶段的失败码：core 现在把加载器的 stage 翻成这些码，再也不用「HOST_START_INCOMPLETE」一把梭。

@@ -353,12 +353,13 @@ export class ChatStore {
     return this.#state(chatKey).selfMessages.slice(-10);
   }
 
-  recent(chatKey, { limit = 80, offset = 0, includeSelf = true, includeRecalled = true, fromTs, beforeTs } = {}) {
+  recent(chatKey, { limit = 80, offset = 0, includeSelf = true, includeRecalled = true, fromTs, beforeTs, readBeforeId } = {}) {
     const st = this.#state(chatKey);
-    const all = includeSelf && includeRecalled && fromTs == null && beforeTs == null
+    const all = includeSelf && includeRecalled && fromTs == null && beforeTs == null && readBeforeId == null
       ? st.messages
       : st.messages.filter(m => (includeSelf || !m.self) && (includeRecalled || !m.recalled)
-        && (fromTs == null || m.ts >= fromTs) && (beforeTs == null || m.ts < beforeTs));
+        && (fromTs == null || m.ts >= fromTs) && (beforeTs == null || m.ts < beforeTs)
+        && (readBeforeId == null || (m.read && m.id < readBeforeId)));
     // offset = 跳过最近 N 条（用于工具翻页）。只读，绝不能修改 st.messages！
     const start = Math.max(0, all.length - Math.max(0, Number(offset) || 0));
     return all.slice(0, start).slice(-Math.max(1, Number(limit) || 1));

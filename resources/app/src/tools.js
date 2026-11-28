@@ -24,6 +24,7 @@ import {collectNativeSticker,listNativeStickers,previewNativeSticker,sendNativeS
 import {recordDeliveryError,errorCode} from './session-effects.js';
 import { recordToolExecution } from './session-tool-executions.js';
 import { replyForModel, renderReplyPreview } from './prompt.js';
+import { buildVoice, MAX_VOICE_CHARS, MAX_VOICE_SECONDS } from './voice.js';
 
 async function downloadImageAsDataUrl(url) {
   const safeUrl = await validateImageUrl(url);
@@ -1151,6 +1152,54 @@ function registerAllTools() {
         return ok({ sent: true, messageId: result?.message_id ?? null, note: '图片已发送。' });
       } catch (error) {
         return err(error,ctx);
+      }
+    }
+  });
+
+  registerTool({
+    id: 'send_voice',
+    name: '发送语音',
+    description: '把一句话合成语音发到当前聊天（用系统自带的语音合成，不需要联网）。只在"用语音回一句/发条语音"这类场合用，没有明确要求时优先发文字。原生后端不一定能完成 QQ 的语音上传协商，失败时会说明原因并建议换 OneBot 接入。',
+    category: 'media',
+    icon: '🎙️',
+    requiresVision: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '要念出来的内容（最多 ' + MAX_VOICE_CHARS + ' 字，最长 ' + MAX_VOICE_SECONDS + ' 秒）' },
+        voice: { type: 'string', description: '可选：指定系统语音名，例如 "Microsoft Huihui Desktop"' },
+        rate: { type: 'number', description: '可选：语速 -10 到 10，默认 0' },
+        audio: { type: 'string', description: '可选：直接发一段已有的 SILK，形如 base64://…（与 text 二选一）' },
+        preview: { type: 'boolean', description: 'true = 只合成不发送，返回时长' }
+      }
+    },
+    async execute(ctx, args) {
+      try {
+        const text = String(args.text ?? '').trim();
+        const audio = String(args.audio ?? '').trim();
+        if (!text && !audio) return err('text 和 audio 至少要给一个');
+        if (text && audio) return err('text 和 audio 只能给一个');
+        if (text.length > MAX_VOICE_CHARS) return err('语音原文最多 ' + MAX_VOICE_CHARS + ' 字，请缩短后再发');
+        const state = (ctx.sendVoiceState ||= { sent: 0 });
+        const limit = Math.max(1, Number(getConfig().security?.voice?.maxPerRun) || 2);
+        if (args.preview !== true && state.sent >= limit) return err('本次运行已经发过 ' + state.sent + ' 条语音，达到上限');
+        const built = await buildVoice({ text, audio, voice: args.voice, rate: args.rate });
+        const seconds = built.duration ? Math.max(1, Math.round(built.duration / 1000)) : null;
+        if (args.preview === true) return ok({ preview: true, seconds, bytes: Math.floor((built.file.length - 9) * 3 / 4), note: '预览不发送；去掉 preview 再调一次就会发出去。' });
+        const result = await ctx.sender.sendMedia(ctx.chatKey, [{ type: 'record', data: { file: built.file } }], {
+          label: '[语音]', dedupeKey: built.file.slice(9, 9 + 64), expected_self_id: ctx.selfId, signal: ctx.signal
+        });
+        state.sent += 1;
+        bookkeeping(ctx, result);
+        ctx.session.sent.push({ type: 'record', messageId: result?.message_id ?? null, text: '[语音]', at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) });
+        ctx.emit('session-update', ctx.session.id);
+        return ok({ sent: true, messageId: result?.message_id ?? null, seconds, synthesized: built.synthesized, note: '语音已发送。' });
+      } catch (error) {
+        const code = String(error?.code ?? error?.message ?? error);
+        if (/NATIVE_RECORD_UNSUPPORTED|RECORD_NEGOTIATION_UNCONFIRMED|RECORD_NEGOTIATION_INVALID|RECORD_UPLOAD_REJECTED/.test(code)) {
+          return err('这条语音没能发出去：原生后端没有完成 QQ 的语音上传协商（文字和图片不受影响）。要稳定发语音请改用 OneBot 接入，或改发文字。', ctx);
+        }
+        return err(error, ctx);
       }
     }
   });

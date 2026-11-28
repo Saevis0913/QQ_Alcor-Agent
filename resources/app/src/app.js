@@ -738,7 +738,9 @@ export function createApp({ log = console.log, qzoneProvider, onRestart, onQuitF
     // 逐条触发判定：把刚入库的条目交给编排器（entry 让它能精确标这一条已读）
     inbox.update(receipt.id, receivedWhilePaused
       ? { status: 'paused', reason: '机器人已暂停，收到的消息暂不回复。' }
-      : orchestrator.onIncoming(chatKey, entry));
+      : orchestrator.onIncoming(chatKey, entry, result => {
+        if (stillCurrent()) inbox.update(receipt.id, result);
+      }));
 
     // 链接媒体转发（确定性）：刻意不 await —— 百兆级下载/上传不能卡住 ingest 热路径。
     // 内部已把错误全部收口（含 provider 抛错），这里再挂一次 catch 只为防漏网。
