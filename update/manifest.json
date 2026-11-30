@@ -1,17 +1,17 @@
 {
   "product": "Alcor Agent",
-  "latest": "0.3.3-as.1",
+  "latest": "0.3.3-as.2",
   "minSupported": "0.2.0",
   "applyMode": "restart",
-  "notes": "0.3.3-as.1 补丁（内核 0.4.6）\n\n这一版补上语音发送，并把原生后端发不出语音时的原因说清楚。\n\n新增内容：\n1) 语音消息：模型可以自己合成并发送语音（send_voice）。中文用系统语音合成，上限 200 字 / 60 秒；单轮最多 2 条，preview 只合成不发送，可以先试听再决定。\n2) 多个 QQ 进程时优先连接带主窗口的那一个：以前会挑到没有消息服务的子进程，连接直接报 IDENTITY_SERVICE_NULL。\n\n修复内容：\n1) 原生后端发语音不再甩裸 EPIPE：QQ 的语音上传协商被断管时给出明确错误码 NATIVE_RECORD_UNSUPPORTED 和中文说明，并停止反复打断宿主管道——同一次连接里文字、图片照常收发。\n2) 更正过时的原生能力说明书：不再笼统写「媒体未完成验收」，改成按「已验证 / 依赖系统」分层说明。\n\n从 0.3.3 与更早版本都会提示升到 0.3.3-as.1；装完自动回到界面。",
-  "publishedAt": "2026-11-28T15:15:42.000Z",
+  "notes": "0.3.3-as.2 补丁（内核 0.4.7）\n\n这一版补齐 OneBot 的兼容层：事件与接口可以走两条独立的 WebSocket，就绪判定也不再「看起来连上了其实调不通」。\n\n新增内容：\n1) 分体事件 / 接口通道：只填 ws://主机:端口/event 也能用，核心会自己开一条 /api 通道发请求，两条互不干扰；末尾斜杠按原样保留，不再被悄悄改写。\n2) 核心控制台可以校验并保存本机 OneBot 节点：先连一次确认真能取到账号状态，才写进配置；连续点保存会串行化，不会互相覆盖。\n\n修复内容：\n1) 就绪判定以账号状态查询为准：以前一次被拒绝的 get_status 会被别的心跳掩盖成「已就绪」，现在只要状态查询没恢复成功就保持未就绪，写请求直接返回 UPSTREAM_WS_NOT_READY。\n2) 分体模式下事件通道断开时，接口通道即使还开着也不发送消息，避免消息发出去但收不到回执。\n3) 收件轮询的锁带上代际标记，旧一轮的收尾不会再把新一轮刚拿到的锁抹掉，避免同一批消息被投递两次。\n\n从 0.3.3 与更早版本都会提示升到 0.3.3-as.2。",
+  "publishedAt": "2026-11-30T11:57:47.000Z",
   "rollout": 100,
   "full": {
     "urls": [
-      "https://github.com/Saevis0913/QQ_Alcor-Agent/releases/download/v0.3-latest/Alcor-Agent-Setup-0.3.3-as.1-x64.exe"
+      "https://github.com/Saevis0913/QQ_Alcor-Agent/releases/download/v0.3-latest/Alcor-Agent-Setup-0.3.3-as.2-x64.exe"
     ],
-    "bytes": 319468334,
-    "sha256": "c248132c7b4413769bc25591b1b0265f47c788e16cd20230ae97c4cf1d4420b0",
-    "fileName": "Alcor-Agent-Setup-0.3.3-as.1-x64.exe"
+    "bytes": 319463376,
+    "sha256": "d8951b145559035138fd1e3178fae2a3e6ef0c6018701763def99f747fefa593",
+    "fileName": "Alcor-Agent-Setup-0.3.3-as.2-x64.exe"
   }
 }
