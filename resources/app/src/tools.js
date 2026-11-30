@@ -1196,6 +1196,9 @@ function registerAllTools() {
         return ok({ sent: true, messageId: result?.message_id ?? null, seconds, synthesized: built.synthesized, note: '语音已发送。' });
       } catch (error) {
         const code = String(error?.code ?? error?.message ?? error);
+        if (/TTS_ENGINE_UNAVAILABLE/.test(code)) return err('这台电脑没有可用的系统语音合成引擎，语音发不出去；先改发文字，或换一台机器。', ctx);
+        if (/TTS_TEXT_TOO_LONG|VOICE_TOO_LONG/.test(code)) return err('语音太长了：最多 ' + MAX_VOICE_CHARS + ' 字、' + MAX_VOICE_SECONDS + ' 秒。', ctx);
+        if (/VOICE_AUDIO_INVALID|TTS_OUTPUT_INVALID|SILK_SIZE_INVALID/.test(code)) return err('这段音频不能用：audio 必须是 base64:// 开头的 SILK，或改成用 text 合成。', ctx);
         if (/NATIVE_RECORD_UNSUPPORTED|RECORD_NEGOTIATION_UNCONFIRMED|RECORD_NEGOTIATION_INVALID|RECORD_UPLOAD_REJECTED/.test(code)) {
           return err('这条语音没能发出去：原生后端没有完成 QQ 的语音上传协商（文字和图片不受影响）。要稳定发语音请改用 OneBot 接入，或改发文字。', ctx);
         }

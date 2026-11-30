@@ -63,6 +63,13 @@ test('a native record negotiation failure is explained in Chinese', async () => 
   assert.doesNotMatch(out.content, /RECORD_NEGOTIATION_UNCONFIRMED/);
 });
 
+test('invalid audio is explained in Chinese instead of a raw code', async () => {
+  const ctx = fakeCtx();
+  const out = await getTool('send_voice').execute(ctx, { audio: 'base64://' + Buffer.from('not-silk').toString('base64') });
+  assert.equal(out.isError, true);
+  assert.match(out.content, /SILK|base64/);
+});
+
 test('bad input is rejected before any send', async () => {
   const ctx = fakeCtx();
   const both = await getTool('send_voice').execute(ctx, { text: 'hi', audio: 'base64://' + SILK.toString('base64') });
