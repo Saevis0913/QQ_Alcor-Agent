@@ -26,6 +26,14 @@ const errors = {
   READ_ONLY_MODE: '当前为只读模式，仅允许查询。',
   SELECT_NATIVE_CONFIGURATION_FIRST: '当前使用 OneBot 兼容后端，请从原生版启动入口打开。',
   INVALID_MANAGEMENT_SETTINGS: '配置无效，请检查监听地址、端口或设置内容。',
+  INVALID_ONEBOT_CONFIGURATION: '核对本机后端的地址、端口和令牌字段。请填写提供 OneBot 服务的端口。',
+  UPSTREAM_HTTP_401: 'OneBot 服务拒绝了 HTTP 令牌，请核对后重试。',
+  UPSTREAM_HTTP_403: 'OneBot 服务拒绝了 HTTP 请求，请核对服务授权。',
+  UPSTREAM_WS_AUTH_FAILED: 'OneBot 服务拒绝了 WebSocket 令牌。',
+  UPSTREAM_WS_NOT_READY: '无法连接 OneBot WebSocket 通道，请核对地址和路径。',
+  ONEBOT_ACCOUNT_OFFLINE: 'OneBot 报告账号离线，请在提供服务的应用中确认登录状态。',
+  ONEBOT_STATUS_UNCONFIRMED: '服务已响应，尚未取得有效的账号在线状态。',
+  ONEBOT_CHECK_IN_PROGRESS: '核心正在验证另一个连接，请稍后重试。',
   CONFIG_FILE_NOT_WRITABLE_IN_THIS_SESSION: '当前服务无法写入运行配置。',
   REQUEST_TIMEOUT: '请求超时，请检查 Alcor 核心状态后重试。'
 };
@@ -160,6 +168,8 @@ function lock(focus = false) {
   $('#native-connection').textContent = '正在读取连接状态';
   $('#disconnect-native').disabled = true;
   $('#node-fields').disabled = true;
+  $('#upstream-form').reset();
+  $('#upstream-fields').disabled = true;
   $('#feedback').textContent = '';
   $('#dashboard').hidden = true;
   $('nav').hidden = true;
@@ -240,7 +250,7 @@ function renderOverview(overview, info) {
   } else if (backendConnected && !eventConnected) {
     connection('OneBot 事件通道未连接', 'HTTP 接口可访问。请检查后端的 WebSocket 连接。', '事件未就绪', 'warning');
   } else if (eventConnected && backend.apiReady === false) {
-    const hint = backend.apiTransport === 'websocket'
+    const hint = backend.wsMode === 'split' ? '事件通道已连接，请核对同一 OneBot 服务的 /api 地址与令牌。' : backend.apiTransport === 'websocket'
       ? '请检查后端的 WebSocket 地址是否同时提供 API 调用和事件推送。'
       : '请检查后端的 HTTP 地址和访问令牌。';
     connection('OneBot API 未就绪', hint, 'API 未就绪', 'warning');
@@ -333,9 +343,9 @@ async function loadProcesses() {
         : '';
     return '<div class="process-row"><div><strong>PID ' + esc(process.pid) + version + '</strong><p class="muted">' +
       esc(process.path ?? '无法读取进程路径') + '</p><p class="muted">' +
-      (process.supported ? (process.verification === 'static' ? '此构建已完成静态适配，真实收发待验收；连接后确认账号' : '此构建已通过收发验证；连接后确认账号') : '此 QQ 构建尚未适配，或无法读取进程') +
+      (process.supported ? (process.verification === 'live' ? '此构建有真实收发验收记录' : process.verification === 'static' ? '此构建已有离线验证，真实收发待验收' : '此构建已登记，收发验收状态未知') : '此 QQ 构建尚未适配，或无法读取进程') +
       '</p>' + injection + '</div><button data-connect="' + esc(process.pid) + '" ' + (!process.supported || !native ? 'disabled' : '') + '>连接 QQ</button></div>';
-  }).join('') : '未找到已加载账号模块的 QQ。请在官方 QQ 中正常登录后重新扫描。';
+  }).join('') : native ? '未找到已加载账号模块的 QQ。' : '当前通过 OneBot 服务接入，未扫描桌面 QQ。';
   const connection = result.connection;
   $('#native-connection').textContent = connection?.connected
     ? '已连接 PID ' + connection.pid + (connection.accountLastFour ? ' · QQ 尾号 ' + connection.accountLastFour : '') +
@@ -357,6 +367,9 @@ async function loadNodes() {
   $('#node-port').value = config.port || location.port;
   $('#node-readonly').checked = config.readOnly;
   $('#node-fields').disabled = !result.editable;
+  $('#upstream-fields').disabled = !result.editable;
+  $('#upstream-note').textContent = result.onebotPending ? '连接已验证并保存，下次启动核心时生效。'
+    : result.editable ? '核心会连接事件通道并查询账号状态。验证成功后保存，下次启动核心时生效。' : '当前服务无法写入配置文件。';
   $('#node-save-note').textContent = result.pending ? '存在待应用配置，重启 Alcor 核心后生效。'
     : result.editable ? '保存的配置在重启 Alcor 核心后生效。' : '当前服务无法写入配置文件。';
   $('#transport-list').innerHTML = result.transports.map(transport => '<span>' +
@@ -549,6 +562,14 @@ submit('#node-form', async () => {
   await loadNodes();
   notice('节点配置已保存，重启 Alcor 核心后生效');
 });
+submit('#upstream-form', async () => {
+  const note = $('#upstream-note');
+  note.textContent = '正在检查事件通道和账号状态…';
+  await manage('backend/onebot', { wsUrl: $('#upstream-ws').value.trim(), httpUrl: $('#upstream-http').value.trim(),
+    wsToken: $('#upstream-ws-token').value, httpToken: $('#upstream-http-token').value });
+  $('#upstream-form').reset();
+  note.textContent = '已验证并保存。重启 Alcor 核心后启用该后端。';
+}, $('#upstream-note'));
 for (const [selector, key] of [['#add-callback', 'httpCallbacks'], ['#add-reverse', 'reverseWebSockets']]) {
   $(selector).onclick = () => { captureTransportEditors(); transportDraft[key].push({ url: '' }); renderTransportEditors(); };
 }

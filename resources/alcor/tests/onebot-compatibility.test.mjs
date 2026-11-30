@@ -20,7 +20,7 @@ function reply(action, echo) {
 }
 
 async function mockUpstream(t, {
-  mode = 'ws', host = '127.0.0.1', delayed = false, authenticated = true, onRequest
+  mode = 'ws', host = '127.0.0.1', delayed = false, authenticated = true, onRequest, slash = '', rejectRoute
 } = {}) {
   const auth = authenticated ? 'Bearer ' + upstreamToken : undefined;
   const calls = [];
@@ -32,7 +32,7 @@ async function mockUpstream(t, {
 
   const server = http.createServer((req, res) => {
     req.resume();
-    if (mode === 'ws') return res.writeHead(404).end();
+    if (mode !== 'http') return res.writeHead(404).end();
     if (req.headers.authorization !== auth) return res.writeHead(401).end();
     res.setHeader('content-type', 'application/json');
     respond(req.url.slice(1), undefined, 'http', (result) => res.end(JSON.stringify(result)));
@@ -40,14 +40,17 @@ async function mockUpstream(t, {
   const ws = new WebSocketServer({
     server,
     verifyClient(info, done) {
-      const verify = () => done(info.req.headers.authorization === auth, 401);
+      const verify = () => done(info.req.headers.authorization === auth && info.req.url !== rejectRoute &&
+        (mode !== 'split' || ['/event' + slash, '/api' + slash].includes(info.req.url)), 401);
       if (delayed) setTimeout(verify, 35);
       else verify();
     }
   });
-  ws.on('connection', (socket) => {
+  ws.on('connection', (socket, req) => {
+    if (req.url !== '/api' + slash) ws.emit('event-peer', socket);
     socket.on('message', (bytes) => {
       const { action, echo } = JSON.parse(bytes);
+      if (mode === 'split') assert.equal(req.url, '/api' + slash);
       respond(action, echo, 'websocket', (result) => socket.send(JSON.stringify(result)), socket);
     });
   });
@@ -59,7 +62,7 @@ async function mockUpstream(t, {
   const config = {
     listen: { host: address, port: 0, token: bridgeToken },
     backend: {
-      type: 'onebot', wsUrl: 'ws://' + origin + '/', wsToken: authenticated ? upstreamToken : '',
+      type: 'onebot', wsUrl: 'ws://' + origin + (mode === 'split' ? '/event' + slash : '/'), wsToken: authenticated ? upstreamToken : '',
       ...(mode === 'http' ? { httpUrl: 'http://' + origin, httpToken: authenticated ? upstreamToken : '' } : {})
     },
     readOnly: false,
@@ -95,7 +98,7 @@ async function fixtureConfig(t, raw, encoding) {
 }
 
 // Fixed local matrix. Negative cases below do not contribute to the compatibility rate.
-for (const mode of ['http', 'ws']) {
+for (const mode of ['http', 'ws', 'split']) {
   for (const host of ['127.0.0.1', '::1']) {
     for (const encoding of ['utf8', 'utf8-bom', 'utf16le']) {
       for (const delayed of [false, true]) {
@@ -106,7 +109,7 @@ for (const mode of ['http', 'ws']) {
             const mock = await mockUpstream(t, { mode, host, delayed, authenticated });
             const config = await fixtureConfig(t, mock.config, encoding);
             const bridge = createBridge(config);
-            const peerConnected = once(mock.ws, 'connection');
+            const peerConnected = once(mock.ws, 'event-peer');
             t.after(() => bridge.close());
             const endpoints = await bridge.listen();
             const client = new WebSocket(endpoints.wsUrl, { headers: { authorization: 'Bearer ' + bridgeToken } });
@@ -143,6 +146,67 @@ function startBackend(t, raw) {
   return backend;
 }
 
+for (const mode of ['http', 'ws', 'split']) test('rejected get_status cannot be masked by other replies on ' + mode, testOptions, async t => {
+  let valid = true;
+  const mock = await mockUpstream(t, { mode, onRequest(row) {
+    if (valid || row.action !== 'get_status') return false;
+    row.send({ status: 'failed', retcode: 1404, echo: row.echo, data: null });
+    return true;
+  } });
+  const backend = startBackend(t, mock.config);
+  await t.waitFor(() => assert.equal(backend.snapshot().receiveReady, true));
+  await backend.call('get_status', {});
+  assert.equal(backend.snapshot().apiReady, true);
+  valid = false;
+  assert.equal((await backend.call('get_status', {})).status, 'failed');
+  await backend.call('get_version_info', {});
+  assert.equal(backend.snapshot().apiReady, false);
+  valid = true;
+  await backend.call('get_status', {});
+  assert.equal(backend.snapshot().apiReady, true);
+});
+
+test('split sockets preserve explicit trailing slashes on both paths', testOptions, async t => {
+  const mock = await mockUpstream(t, { mode: 'split', slash: '/' });
+  const backend = startBackend(t, mock.config);
+  assert.equal((await backend.call('get_status', {})).data.online, true);
+  await t.waitFor(() => assert.equal(backend.snapshot().receiveReady, true));
+});
+
+test('split API rejection keeps the event socket independent and never sends through it', testOptions, async t => {
+  const mock = await mockUpstream(t, { mode: 'split', rejectRoute: '/api' });
+  const backend = startBackend(t, mock.config);
+  await assert.rejects(backend.call('get_status', {}), { code: 'UPSTREAM_WS_AUTH_FAILED' });
+  await t.waitFor(() => assert.equal(backend.snapshot().receiveReady, true));
+  const status = backend.snapshot();
+  assert.equal(status.apiWs, 'auth_failed');
+  assert.equal(status.apiReady, false);
+  assert.equal(status.apiReconnects, 0);
+  await assert.rejects(backend.call('send_private_msg', {}), { code: 'UPSTREAM_WS_NOT_READY' });
+  assert.deepEqual(mock.calls, []);
+});
+
+test('split channels disregard events on the API socket and replies on the event socket', testOptions, async t => {
+  let eventPeer, apiPeer;
+  const mock = await mockUpstream(t, { mode: 'split', onRequest(row) {
+    apiPeer = row.socket;
+    eventPeer.send(JSON.stringify(reply(row.action, row.echo)));
+    return true;
+  } });
+  const received = [];
+  const connected = once(mock.ws, 'event-peer');
+  mock.config.requestTimeoutMs = 250;
+  const backend = new Backend(normalizeConfig(mock.config));
+  t.after(() => backend.close());
+  backend.start(e => received.push(e));
+  [eventPeer] = await connected;
+  await assert.rejects(backend.call('get_status', {}), { code: 'UPSTREAM_TIMEOUT' });
+  apiPeer.send(JSON.stringify({ post_type: 'message', message_id: 101 }));
+  eventPeer.send(JSON.stringify({ post_type: 'message', message_id: 102 }));
+  await t.waitFor(() => assert.ok(received.length));
+  assert.deepEqual(received.map(row => row.message_id), [102]);
+});
+
 test('matches reverse-order upstream replies to concurrent WebSocket calls', testOptions, async (t) => {
   const replies = [];
   const mock = await mockUpstream(t, {
@@ -170,9 +234,9 @@ test('WebSocket handshake rejection fails calls without retrying authentication'
   assert.deepEqual(mock.calls, []);
 });
 
-test('unconfirmed WebSocket writes are not replayed after reconnect', testOptions, async (t) => {
+for (const mode of ['ws', 'split']) test('unconfirmed writes are not replayed after ' + mode + ' reconnect', testOptions, async (t) => {
   let firstWrite = true;
-  const mock = await mockUpstream(t, {
+  const mock = await mockUpstream(t, { mode,
     onRequest({ action, socket }) {
       if (action !== 'send_private_msg' || !firstWrite) return false;
       firstWrite = false;
@@ -182,11 +246,28 @@ test('unconfirmed WebSocket writes are not replayed after reconnect', testOption
   });
   const backend = startBackend(t, mock.config);
   await backend.call('get_status', {});
+  await t.waitFor(() => assert.equal(backend.snapshot().receiveReady, true));
   await assert.rejects(backend.call('send_private_msg', { user_id: 102, message: 'fixture message' }), {
     code: 'UPSTREAM_WS_DISCONNECTED', delivery: 'unknown'
   });
   assert.equal((await backend.call('get_status', {})).data.online, true);
   assert.equal(mock.calls.filter(row => row.action === 'send_private_msg').length, 1);
+});
+
+test('loss of a split event connection blocks writes while the API is still open', testOptions, async t => {
+  const mock = await mockUpstream(t, { mode: 'split' });
+  mock.config.reconnectMinMs = 500;
+  mock.config.reconnectMaxMs = 500;
+  const connected = once(mock.ws, 'event-peer');
+  const backend = startBackend(t, mock.config);
+  const [peer] = await connected;
+  await backend.call('get_status', {});
+  peer.terminate();
+  await t.waitFor(() => assert.equal(backend.snapshot().ws, 'disconnected'));
+  assert.equal(backend.snapshot().apiWs, 'open');
+  assert.equal(backend.snapshot().qqOnline, null);
+  await assert.rejects(backend.call('send_private_msg', {}), { code: 'UPSTREAM_WS_NOT_READY' });
+  assert.deepEqual(mock.calls.map(row => row.action), ['get_status']);
 });
 
 test('WebSocket API replies have a deadline and a new query can complete after a timeout', testOptions, async (t) => {
@@ -198,12 +279,11 @@ test('WebSocket API replies have a deadline and a new query can complete after a
   assert.equal((await backend.call('get_status', {})).data.online, true);
 });
 
-test('an event-only or API-only address is insufficient for WebSocket-only mode', () => {
-  for (const route of ['/event/', '/api/']) {
-    assert.throws(() => normalizeConfig({
-      listen: { token: bridgeToken },
-      backend: { type: 'onebot', wsUrl: 'ws://127.0.0.1:5700' + route }
-    }), /universal WebSocket/);
+test('the configured receiver must accept events even with a separate HTTP endpoint', () => {
+  for (const httpUrl of ['', 'http://127.0.0.1:5701']) {
+    assert.throws(() => normalizeConfig({ listen: { token: bridgeToken },
+      backend: { type: 'onebot', httpUrl, wsUrl: 'ws://127.0.0.1:5700/api/' }
+    }), /event or universal/);
   }
 });
 

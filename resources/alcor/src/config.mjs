@@ -30,7 +30,7 @@ function endpoint(value, protocols, name, listen) {
       (listen.host === host || listen.host === 'localhost' || host === 'localhost')) {
     throw new Error(`Invalid ${name}: endpoint points to this core`);
   }
-  return url.href.replace(/\/$/, '');
+  return protocols === wsProtocols ? url.href : url.href.replace(/\/$/, '');
 }
 function outboundRows(value, kind, listen) {
   if (value === undefined) return [];
@@ -59,13 +59,8 @@ function outboundRows(value, kind, listen) {
 function oneBotEndpoints(backend, listen) {
   const httpUrl = hasHttpEndpoint(backend) ? endpoint(backend.httpUrl, httpProtocols, 'backend.httpUrl', listen) : '';
   const wsUrl = endpoint(backend.wsUrl, wsProtocols, 'backend.wsUrl', listen);
-  if (!httpUrl) {
-    const route = new URL(wsUrl).pathname.replace(/\/+$/, '');
-    if (route === '/event' || route === '/api') {
-      throw new Error('Invalid backend.wsUrl: a universal WebSocket endpoint is required without HTTP');
-    }
-    if (backend.httpToken) throw new Error('Invalid backend.httpToken: requires backend.httpUrl');
-  }
+  if (new URL(wsUrl).pathname.replace(/\/+$/, '') === '/api') throw new Error('Invalid backend.wsUrl: use an event or universal WebSocket endpoint');
+  if (!httpUrl && backend.httpToken) throw new Error('Invalid backend.httpToken: requires backend.httpUrl');
   return { httpUrl, wsUrl, httpToken: backend.httpToken ?? '', wsToken: backend.wsToken ?? '' };
 }
 

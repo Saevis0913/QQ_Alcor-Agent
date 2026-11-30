@@ -1,6 +1,6 @@
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {discoverQQ} from '../native-core/discovery.mjs';
-import {BridgeError} from './backend.mjs';import {normalizeConfig,readConfigJson} from './config.mjs';
+import {BridgeError,verifyOneBot} from './backend.mjs';import {normalizeConfig,readConfigJson} from './config.mjs';
 import {NATIVE_ACTIONS} from './native-backend.mjs';
 const observed=JSON.parse(fs.readFileSync(new URL('./action-catalog.json',import.meta.url),'utf8')).actions;
 const nativeActions=new Set(NATIVE_ACTIONS);
@@ -19,15 +19,20 @@ function atomic(file,value){
     throw error;
   }
 }
-export function createManagement({config,backend,status,inventory=discoverQQ,stateFile,configFile,nativeResume}){
+export function createManagement({config,backend,status,inventory=discoverQQ,stateFile,configFile,nativeResume,listenerAddress,isStopping}){
   let settings={...defaults};try{const disk=readConfigJson(stateFile);settings={...defaults,...validateSettings(disk)};}catch{}
   let serial=0;const logs=[];let lastCpu=os.cpus();let processTask=null;let pendingNodes=null;let pendingTransports=null;
+  let pendingBackend = null, checkingBackend = false;
   function configForNextStart(){
     const { host, port } = pendingNodes ?? config.listen;
     return {
-      ...config, ...pendingTransports, listen: { ...config.listen, host, port },
+      ...config, ...pendingTransports, backend: pendingBackend ?? config.backend, listen: { ...config.listen, host, port },
       readOnly: pendingNodes?.readOnly ?? config.readOnly
     };
+  }
+  function validateBackend(settings, target) {
+    try { return normalizeConfig({ ...settings, backend: target }); }
+    catch { throw new BridgeError('INVALID_ONEBOT_CONFIGURATION', 400); }
   }
   function log(level,module,message){logs.push({id:++serial,time:new Date().toISOString(),level,module,message});if(logs.length>500)logs.shift();}
   function validateSettings(input){
@@ -41,6 +46,7 @@ export function createManagement({config,backend,status,inventory=discoverQQ,sta
   async function handle(route,method,body){
     if(route==='overview'&&method==='GET')return {...status(),resources:resources(),recentWarnings:logs.filter(x=>x.level==='warn'||x.level==='error').slice(-5)};
     if(route==='processes'&&method==='GET'){
+      if (config.backend.type !== 'native') return { processes: [], connection: null, backendType: 'onebot' };
       if(!processTask)processTask=Promise.resolve().then(inventory).finally(()=>{processTask=null;});
       return {processes:await processTask,connection:backend.controller?backend.snapshot():null,backendType:config.backend.type??'onebot'};
     }
@@ -70,6 +76,28 @@ export function createManagement({config,backend,status,inventory=discoverQQ,sta
     if(route==='logs'&&method==='GET')return {entries:logs,capacity:500};
     if(route==='logs/clear'&&method==='POST'){logs.length=0;log('info','logs','运行日志已清空');return {cleared:true};}
     if(route==='actions'&&method==='GET')return {actions:catalog.map(x=>({...x,native:nativeActions.has(x.action)?'implemented':'not-implemented',mode:/^(get_|can_)/.test(x.action)?'read':'write'})),note:'名称目录来自接口清单，不代表全部动作已实现或通过实网验收。'};
+    if (route === 'backend/onebot' && method === 'POST') {
+      if (!configFile) throw new BridgeError('CONFIG_FILE_NOT_WRITABLE_IN_THIS_SESSION', 409);
+      if (!body || typeof body !== 'object' || Array.isArray(body) ||
+          Object.keys(body).some(key => !['wsUrl', 'httpUrl', 'wsToken', 'httpToken'].includes(key))) bad();
+      if (checkingBackend) throw new BridgeError('ONEBOT_CHECK_IN_PROGRESS', 409);
+      const target = { ...body, type: 'onebot' };
+      const staged = validateBackend(configForNextStart(), target);
+      const activePort = listenerAddress?.()?.port ?? config.listen.port;
+      validateBackend({ ...config, listen: { ...config.listen, port: activePort } }, target);
+      checkingBackend = true;
+      try {
+        await verifyOneBot(staged);
+        if (isStopping?.()) throw new BridgeError('SHUTTING_DOWN', 503);
+        const saved = readConfigJson(configFile);
+        validateBackend(configForNextStart(), target);
+        validateBackend(saved, target);
+        atomic(configFile, { ...saved, backend: target });
+        pendingBackend = target;
+        log('info', 'nodes', '本机 OneBot 连接验证通过，配置将在下次启动时生效');
+        return { saved: true, restartRequired: true };
+      } finally { checkingBackend = false; }
+    }
     if(route==='transports'){
       const source=pendingTransports??config;
       if(method==='GET')return {httpCallbacks:source.httpCallbacks.map(({secret,...row},id)=>({...row,id,secretConfigured:!!secret})),
@@ -98,7 +126,7 @@ export function createManagement({config,backend,status,inventory=discoverQQ,sta
       }
     }
     if(route==='nodes'){
-      if(method==='GET')return {active:{host:config.listen.host,port:config.listen.port,readOnly:config.readOnly},pending:pendingNodes,editable:!!configFile,transports:[{type:'HTTP',enabled:true},{type:'WebSocket',enabled:true,path:'/events'},{type:'HTTP 回调',enabled:config.httpCallbacks.length>0,implemented:true},{type:'反向 WebSocket',enabled:config.reverseWebSockets.length>0,implemented:true}]};
+      if(method==='GET')return {active:{host:config.listen.host,port:config.listen.port,readOnly:config.readOnly},pending:pendingNodes,onebotPending:!!pendingBackend,editable:!!configFile,transports:[{type:'HTTP',enabled:true},{type:'WebSocket',enabled:true,path:'/events'},{type:'HTTP 回调',enabled:config.httpCallbacks.length>0,implemented:true},{type:'反向 WebSocket',enabled:config.reverseWebSockets.length>0,implemented:true}]};
       if(method==='POST'){
         if(Object.keys(body).some(k=>!['host','port','readOnly'].includes(k)))bad();
         const staged = configForNextStart();

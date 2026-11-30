@@ -77,6 +77,90 @@ async function socketAt(t, url) {
 test('accepts bracketed IPv6 in config and uses bare IPv6 for binding', () => {
   const configuration = normalizeConfig(configFor(5311, '[::1]'));
   assert.equal(configuration.listen.host, '::1');
+test('external mode skips QQ process inventory', async () => {
+  const management = createManagement({ config: normalizeConfig(configFor(5311)), backend: {},
+    inventory: () => assert.fail('a OneBot connection does not need desktop inventory') });
+  assert.deepEqual(await management.handle('processes', 'GET'), { backendType: 'onebot', processes: [], connection: null });
+});
+
+test('checks a selected OneBot backend before replacing the native config', async t => {
+  const directory = await tempDirectory(t);
+  const file = path.join(directory, '核心.json');
+  const native = { listen: { port: 0, token }, backend: { type: 'native' }, readOnly: true, requestTimeoutMs: 1000 };
+  await fs.writeFile(file, JSON.stringify(native));
+  const management = createManagement({ config: loadConfig(file), configFile: file, backend: {} });
+  const actions = [];
+  const mock = await upstream(t, (req, res) => {
+    actions.push(req.url);
+    if (req.headers.authorization !== 'Bearer fixture-http') res.writeHead(401).end();
+    else res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { online: true } }));
+    return true;
+  });
+  const target = configFor(mock.port).backend;
+  delete target.type;
+  await assert.rejects(management.handle('backend/onebot', 'POST', target), { code: 'UPSTREAM_HTTP_401' });
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), native);
+  const result = await management.handle('backend/onebot', 'POST', { ...target, httpToken: 'fixture-http' });
+  assert.deepEqual(result, { saved: true, restartRequired: true });
+  assert.deepEqual(actions, ['/get_status', '/get_status']);
+  assert.equal((await management.handle('nodes', 'GET')).onebotPending, true);
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(saved.listen.token, token);
+  assert.equal(saved.readOnly, true);
+  assert.equal(saved.backend.httpToken, 'fixture-http');
+  const bridge = createBridge(loadConfig(file));
+  t.after(() => bridge.close());
+  const { httpUrl } = await bridge.listen();
+  await t.waitFor(() => assert.equal(bridge.status().backend.receiveReady, true), { timeout: 2000 });
+  const status = await fetch(httpUrl + '/get_status', { headers: { authorization: 'Bearer ' + token } }).then(r => r.json());
+  assert.equal(status.data.online, true);
+  assert.equal(bridge.status().backend.type, 'onebot');
+  assert.equal(bridge.status().ready, true);
+});
+
+test('check command requires positive core identity, transport and account readiness', async t => {
+  const directory = await tempDirectory(t);
+  const file = path.join(directory, 'config.json');
+  const health = { name: 'Alcor', listening: true, ready: false, backend: { type: 'native', receiveReady: true, qqOnline: false } };
+  const reqs = [];
+  const server = http.createServer((req, res) => { reqs.push(req.url); res.end(JSON.stringify(health)); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await fs.writeFile(file, JSON.stringify({ listen: { port: server.address().port, token }, backend: { type: 'native' } }));
+  const check = () => run(process.execPath, [fileURLToPath(new URL('../src/main.mjs', import.meta.url)), '--check', '--config', file]);
+  await assert.rejects(check(), { code: 2 });
+  health.ready = true;
+  health.backend.qqOnline = true;
+  const { stdout } = await check();
+  assert.equal(JSON.parse(stdout).messagesSent, 0);
+  health.name = 'unrelated';
+  await assert.rejects(check(), { code: 1 });
+  assert.deepEqual(reqs, ['/health', '/health', '/health']);
+});
+
+test('revalidates staged listener changes and serializes overlapping backend checks', async t => {
+  const directory = await tempDirectory(t);
+  const file = path.join(directory, 'alcor.json');
+  const config = { listen: { port: 0, token }, backend: { type: 'native' }, requestTimeoutMs: 3000 };
+  await fs.writeFile(file, JSON.stringify(config));
+  const waiting = Promise.withResolvers();
+  const mock = await upstream(t, (_req, res) => { waiting.resolve(res); return true; });
+  const target = { wsUrl: 'ws://127.0.0.1:' + mock.port, httpUrl: 'http://127.0.0.1:' + mock.port };
+  const make = (port) => createManagement({ config: loadConfig(file), backend: {}, configFile: file, listenerAddress: () => ({ port }) });
+  await assert.rejects(make(mock.port).handle('backend/onebot', 'POST', target), { code: 'INVALID_ONEBOT_CONFIGURATION' });
+  const manager = make(0);
+  const saving = manager.handle('backend/onebot', 'POST', target);
+  const res = await waiting.promise;
+  await assert.rejects(manager.handle('backend/onebot', 'POST', target), { code: 'ONEBOT_CHECK_IN_PROGRESS' });
+  await manager.handle('nodes', 'POST', { port: mock.port });
+  res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { online: true } }));
+  await assert.rejects(saving, { code: 'INVALID_ONEBOT_CONFIGURATION' });
+  const saved = await fs.readFile(file, 'utf8').then(JSON.parse);
+  assert.deepEqual(saved.backend, config.backend);
+  assert.equal(saved.listen.port, mock.port);
+  assert.equal((await manager.handle('nodes', 'GET')).onebotPending, false);
+});
 });
 
 test('an identity failure keeps its original wording even when a module is present', async () => {

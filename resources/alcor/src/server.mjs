@@ -74,7 +74,7 @@ export function createBridge(input, options={}) {
       (config.backend.type === 'native' || connection.apiReady === true);
     return { name: 'Alcor', version: manifest.version, listening: server.listening, ready, readOnly: config.readOnly, backend: connection, outbound: outbound.snapshot(), activeRequests: active, bufferedBytes, clients: clients.size, connections: connections.size, droppedClients, uptimeSeconds: Math.floor((Date.now() - born) / 1000) };
   }
-  const management=createManagement({config,backend,status,...options.management,nativeResume});
+  const management=createManagement({config,backend,status,listenerAddress:()=>server.address(),isStopping:()=>stopped,...options.management,nativeResume});
   async function dispatch(request, lease) {
     if (!withinJsonDepth(request, config.maxJsonDepth)) return { code: 400, body: failure('JSON_TOO_DEEP', 1400) };
     const echo = responseEcho(request);

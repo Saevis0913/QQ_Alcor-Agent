@@ -33,7 +33,7 @@ try {
       while (!['open', 'auth_failed'].includes(backend.snapshot().ws) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
       const result = { checkedAt: new Date().toISOString(), backendName: version.data?.app_name ?? null, backendVersion: version.data?.app_version ?? null, protocol: version.data?.protocol_version ?? null, online: status.status === 'ok' && status.retcode === 0 && status.data?.online === true, transport: backend.snapshot(), messagesSent: 0 };
       console.log(JSON.stringify(result, null, 2));
-      if (!result.online || result.transport.ws !== 'open') process.exitCode = 2;
+      if (!result.online || !result.transport.receiveReady || !result.transport.apiReady) process.exitCode = 2;
     } finally { await backend.close(); }
   } else {
     const bridge = createBridge(config,{management:{configFile:path.resolve(values.config),stateFile:path.join(path.dirname(path.resolve(values.config)),'console-settings.json')}});

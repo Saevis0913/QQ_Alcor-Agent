@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import WebSocket from '../vendor/ws/wrapper.mjs';
 import { withinJsonDepth } from './json.mjs';
 
@@ -38,12 +39,23 @@ function validateResponse(result, depthLimit) {
 }
 
 export class Backend {
-  constructor(config) {
+  #apiOnly;
+  #apiChannel;
+  #statusRejected = false;
+  #statusRevision = 0;
+  constructor(config, { apiOnly = false } = {}) {
     this.config = config; this.stopped = true; this.socket = null; this.timer = null;
     this.heartbeat = null; this.attempt = 0; this.controllers = new Set();
     this.wsWaiters = new Set();
     this.wsRequests = new Map();
     this.lastWsApiReply = null;
+    this.#apiOnly = apiOnly;
+    this.#apiChannel = null;
+    const receiver = new URL(config.backend.wsUrl);
+    if (!apiOnly && !config.backend.httpUrl && ['/event', '/event/'].includes(receiver.pathname)) {
+      const wsUrl = new URL(receiver.pathname === '/event/' ? '/api/' : '/api', receiver).href;
+      this.#apiChannel = new Backend({ ...config, backend: { wsUrl, wsToken: config.backend.wsToken } }, { apiOnly: true });
+    }
     this.state = {
       ws: 'stopped', http: config.backend.httpUrl ? 'unverified' : 'disabled',
       qqOnline: null, lastError: null, reconnects: 0, events: 0
@@ -52,16 +64,27 @@ export class Backend {
   snapshot() {
     const httpApi = Boolean(this.config.backend.httpUrl);
     const receiveReady = this.socket?.readyState === WebSocket.OPEN;
+    const api = this.#apiChannel?.snapshot();
+    const apiReachable = api ? api.apiReady : httpApi ? this.state.http === 'reachable' : receiveReady && this.lastWsApiReply !== null;
     return {
       ...this.state, type: 'onebot', receiveReady,
       apiTransport: httpApi ? 'http' : 'websocket',
-      apiReady: httpApi ? this.state.http === 'reachable' : receiveReady && this.lastWsApiReply !== null
+      apiReady: apiReachable && !this.#statusRejected,
+      ...(api && { wsMode: 'split', apiWs: api.ws, apiReconnects: api.reconnects, apiError: api.lastError })
     };
   }
 
   async call(action, params, reserveResponseBytes) {
+    if (this.#apiChannel) {
+      const receiver = this.socket;
+      if (!isQuery(action) && receiver?.readyState !== WebSocket.OPEN) throw new BridgeError('UPSTREAM_WS_NOT_READY', 503);
+      const result = await this.#apiChannel.call(action, params, reserveResponseBytes);
+      this.#observeStatus(action, result, receiver);
+      return result;
+    }
     if (!this.config.backend.httpUrl) return this.#callOverWebSocket(action, params, reserveResponseBytes);
     const socket = this.socket;
+    const previousStatus = this.#statusRevision;
     const controller = new AbortController(); this.controllers.add(controller);
     let delivery = isQuery(action) ? undefined : 'unknown';
     const timeout = setTimeout(() => controller.abort(), isQuery(action) ? this.config.requestTimeoutMs : this.config.sendTimeoutMs);
@@ -84,14 +107,17 @@ export class Backend {
       return result;
     } catch (error) {
       const failure = error instanceof BridgeError ? error : new BridgeError(controller.signal.aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNREACHABLE', controller.signal.aborted ? 504 : 502);
+      if (previousStatus === this.#statusRevision) this.#observeStatus(action, null, socket);
       this.state.lastError = failure.code;
       if (this.state.http !== 'auth_failed') this.state.http = 'failed';
       throw delivery ? new BridgeError(failure.code, failure.httpStatus, delivery) : failure;
     } finally { clearTimeout(timeout); this.controllers.delete(controller); }
   }
   #observeStatus(action, result, socket) {
-    if (action === 'get_status' && socket && this.socket === socket && result.status === 'ok' &&
-        typeof result.data?.online === 'boolean') this.state.qqOnline = result.data.online;
+    if (action !== 'get_status' || !socket || this.socket !== socket) return;
+    this.#statusRevision++;
+    this.#statusRejected = result?.status !== 'ok' || typeof result.data?.online !== 'boolean';
+    if (!this.#statusRejected) this.state.qqOnline = result.data.online;
   }
 
   async #awaitWebSocket(signal) {
@@ -124,7 +150,7 @@ export class Backend {
     const timeout = setTimeout(() => controller.abort(new BridgeError('UPSTREAM_TIMEOUT', 504)),
       query ? this.config.requestTimeoutMs : this.config.sendTimeoutMs);
     let sent = false;
-    let socket, previousApiReply;
+    let socket, previousApiReply, previousStatus;
     try {
       socket = query ? await this.#awaitWebSocket(controller.signal) : this.socket;
       controller.signal.throwIfAborted();
@@ -134,6 +160,7 @@ export class Backend {
       }
 
       previousApiReply = this.lastWsApiReply;
+      previousStatus = this.#statusRevision;
       const echo = randomUUID();
       const payload = JSON.stringify({ action, params, echo });
       if (socket.bufferedAmount + Buffer.byteLength(payload) > this.config.maxBufferedBytes) {
@@ -170,6 +197,7 @@ export class Backend {
       return result;
     } catch (error) {
       const failure = error instanceof BridgeError ? error : new BridgeError('UPSTREAM_WS_ERROR', 502);
+      if (sent && previousStatus === this.#statusRevision) this.#observeStatus(action, null, socket);
       if (action === 'get_status' && sent && this.socket === socket &&
           this.lastWsApiReply === previousApiReply && failure.code.startsWith('UPSTREAM_')) {
         this.lastWsApiReply = null;
@@ -183,10 +211,17 @@ export class Backend {
     }
   }
 
-  start(onEvent) { if (!this.stopped) return; this.stopped = false; this.onEvent = onEvent; this.connect(); }
+  start(onEvent) {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.onEvent = onEvent;
+    this.connect();
+    this.#apiChannel?.start();
+  }
   connect() {
     if (this.stopped) return;
     this.state.ws = 'connecting';
+    this.#statusRejected = false;
     this.lastWsApiReply = null;
     let authFailed = false;
     const socket = new WebSocket(this.config.backend.wsUrl, {
@@ -220,6 +255,7 @@ export class Backend {
         }
         return;
       }
+      if (this.#apiOnly) return;
       if (!withinJsonDepth(event, this.config.maxJsonDepth)) { this.state.lastError = 'UPSTREAM_EVENT_TOO_DEEP'; return; }
       if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.post_type !== 'string') return;
       if (event.post_type === 'meta_event' && event.meta_event_type === 'heartbeat' && typeof event.status?.online === 'boolean') {
@@ -266,5 +302,23 @@ export class Backend {
     const reason = this.config.backend.httpUrl ? undefined : new BridgeError('UPSTREAM_WS_STOPPED', 503);
     for (const controller of this.controllers) controller.abort(reason);
     socket?.terminate();
+    await this.#apiChannel?.close();
   }
+}
+
+export async function verifyOneBot(config) {
+  const timeout = Math.min(config.requestTimeoutMs, 5000);
+  const probe = new Backend({ ...config, requestTimeoutMs: timeout });
+  try {
+    probe.start(() => {});
+    try { await once(probe.socket, 'open', { signal: AbortSignal.timeout(timeout) }); }
+    catch {
+      throw new BridgeError(probe.state.ws === 'auth_failed' ? 'UPSTREAM_WS_AUTH_FAILED' : 'UPSTREAM_WS_NOT_READY', 502);
+    }
+    const reply = await probe.call('get_status', {});
+    if (reply.status !== 'ok' || typeof reply.data?.online !== 'boolean') throw new BridgeError('ONEBOT_STATUS_UNCONFIRMED', 502);
+    if (!reply.data.online) throw new BridgeError('ONEBOT_ACCOUNT_OFFLINE', 409);
+    const state = probe.snapshot();
+    if (!state.receiveReady || !state.apiReady) throw new BridgeError('UPSTREAM_WS_NOT_READY', 502);
+  } finally { await probe.close(); }
 }

@@ -94,6 +94,7 @@
             <article class="surface">
               <div class="section-heading"><h2>本机 QQ 进程</h2><button id="scan-processes" class="secondary">重新扫描</button></div>
               <p class="muted">先在官方 QQ 客户端登录，再选择版本兼容的进程。</p>
+              <p><a href="#nodes">使用已有的本机 OneBot 服务</a></p>
               <div id="process-list" class="empty">正在扫描 QQ 进程</div>
             </article>
             <article class="surface">
@@ -143,6 +144,22 @@
               </details>
             </article>
             <article class="surface">
+              <h2>连接已有的本机 OneBot 服务</h2>
+              <form id="upstream-form">
+                <fieldset id="upstream-fields" disabled>
+                  <label for="upstream-ws">WebSocket 事件地址</label>
+                  <input id="upstream-ws" type="url" placeholder="ws://127.0.0.1:6700/event" required>
+                  <label for="upstream-ws-token">WebSocket 令牌（可选）</label>
+                  <input id="upstream-ws-token" type="password" autocomplete="new-password">
+                  <label for="upstream-http">HTTP API 地址（可选）</label>
+                  <input id="upstream-http" type="url" placeholder="http://127.0.0.1:5700">
+                  <label for="upstream-http-token">HTTP 令牌（可选）</label>
+                  <input id="upstream-http-token" type="password" autocomplete="new-password">
+                  <small>填写已获授权服务的地址及其要求的令牌。只用 WebSocket 时可填通用地址，或同一服务的 /event 地址。</small>
+                  <button type="submit">验证连接并保存</button>
+                </fieldset>
+                <p id="upstream-note" class="muted" role="status">核心会连接事件通道并查询账号状态。验证成功后保存，下次启动核心时生效。</p>
+              </form>
               <h2>接入 Alcor Agent</h2>
               <p class="muted">将当前运行的地址和访问令牌填入 Alcor Agent 的 OneBot 设置。切换前暂停旧 Agent 的自动回复，以防重复回复。</p>
               <label for="http-url">OneBot HTTP 地址</label>
