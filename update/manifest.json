@@ -1,17 +1,17 @@
 {
-  "product": "Alcor Agent",
-  "latest": "0.3.3-as.2",
-  "minSupported": "0.2.0",
-  "applyMode": "restart",
-  "notes": "0.3.3-as.2 补丁（内核 0.4.7）\n\n这一版补齐 OneBot 的兼容层：事件与接口可以走两条独立的 WebSocket，就绪判定也不再「看起来连上了其实调不通」。\n\n新增内容：\n1) 分体事件 / 接口通道：只填 ws://主机:端口/event 也能用，核心会自己开一条 /api 通道发请求，两条互不干扰；末尾斜杠按原样保留，不再被悄悄改写。\n2) 核心控制台可以校验并保存本机 OneBot 节点：先连一次确认真能取到账号状态，才写进配置；连续点保存会串行化，不会互相覆盖。\n\n修复内容：\n1) 就绪判定以账号状态查询为准：以前一次被拒绝的 get_status 会被别的心跳掩盖成「已就绪」，现在只要状态查询没恢复成功就保持未就绪，写请求直接返回 UPSTREAM_WS_NOT_READY。\n2) 分体模式下事件通道断开时，接口通道即使还开着也不发送消息，避免消息发出去但收不到回执。\n3) 收件轮询的锁带上代际标记，旧一轮的收尾不会再把新一轮刚拿到的锁抹掉，避免同一批消息被投递两次。\n\n从 0.3.3 与更早版本都会提示升到 0.3.3-as.2。",
-  "publishedAt": "2026-11-30T11:57:47.000Z",
-  "rollout": 100,
-  "full": {
-    "urls": [
-      "https://github.com/Saevis0913/QQ_Alcor-Agent/releases/download/v0.3-latest/Alcor-Agent-Setup-0.3.3-as.2-x64.exe"
-    ],
-    "bytes": 319463376,
-    "sha256": "d8951b145559035138fd1e3178fae2a3e6ef0c6018701763def99f747fefa593",
-    "fileName": "Alcor-Agent-Setup-0.3.3-as.2-x64.exe"
-  }
+    "publishedAt":  "2026-12-09T15:16:38.000Z",
+    "rollout":  100,
+    "applyMode":  "restart",
+    "full":  {
+                 "fileName":  "Alcor-Agent-Setup-0.3.4-x64-update.exe",
+                 "sha256":  "b504105617ddca1eac62270f37282eeaca62a9c144b510e238fa28f867a4925a",
+                 "urls":  [
+                              "https://github.com/Saevis0913/QQ_Alcor-Agent/releases/download/v0.3.4/Alcor-Agent-Setup-0.3.4-x64-update.exe"
+                          ],
+                 "bytes":  2578836
+             },
+    "latest":  "0.3.4",
+    "product":  "Alcor Agent",
+    "notes":  "v0.3.4 正式版（内核 0.4.8）\n\n此次更新对内核改动较大，请更新前先备份你的聊天记录和记忆；未出现内核不稳定容易掉线，或是无法注入进程的用户可以暂时不更新。\n\n内核（0.4.7 → 0.4.8）：\n1) 网页控制台「QQ 接入」新增「QQ 进程与注入」：扫描进程、显示版本与 PID、一键注入并接入、一键断开；已接入不再显示未就绪。\n2) 核心启动自动接管唯一在运行的官方 QQ；旧宿主驻留时按 15/30/45/60/90 秒退避重试，不用重开 QQ。\n3) 宿主产物被隔离或截断时按包内清单校验并还原（alcor-host.dll、qq-host-loader.exe、runtime DLL）。\n4) 进程发现不再依赖 PowerShell：pwsh → powershell → tasklist+reg 回退，并过滤 Electron 渲染/GPU/网络子进程。\n5) 失败归因只描述本轮；新增 12 条中文错误文案；枚举失败与「没有 QQ」分开报。\n6) 升级不改用户数据：data/** 与自建 skills/plugins 先备份、后校验，被改写的扩展自动还原；安装包含 data/ 路径直接拒绝。\n\nAgent（0.3.4）：更新器在安装前备份并校验用户数据；安装失败会回滚保护状态。\n\n安装包为 2.5 MB 增量更新，只替换 resources/alcor 与本次改动的 app 文件，安装器会自动使用当前安装目录。",
+    "minSupported":  "0.2.0"
 }
