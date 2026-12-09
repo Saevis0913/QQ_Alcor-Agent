@@ -4,11 +4,11 @@
     "applyMode":  "restart",
     "full":  {
                  "fileName":  "Alcor-Agent-Setup-0.3.4-x64-update.exe",
-                 "sha256":  "b504105617ddca1eac62270f37282eeaca62a9c144b510e238fa28f867a4925a",
+                 "sha256":  "1cb181b24ffc8d063bcd2c78d81b15dd180303c04383f13ba558698ceb0e8aad",
                  "urls":  [
                               "https://github.com/Saevis0913/QQ_Alcor-Agent/releases/download/v0.3.4/Alcor-Agent-Setup-0.3.4-x64-update.exe"
                           ],
-                 "bytes":  2578836
+                 "bytes":  2579541
              },
     "latest":  "0.3.4",
     "product":  "Alcor Agent",
